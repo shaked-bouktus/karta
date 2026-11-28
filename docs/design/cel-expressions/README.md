@@ -14,8 +14,10 @@ Karta definitions use `*kartav1alpha2.Karta`; decoded workloads use `*unstructur
 
 Most Karta users run the SDK without the Karta operator, so the SDK checks every definition itself.  
 Each SDK entry point compiles the definition before it uses it: `resource.NewComponentFactory`, `resource.NewComponentFactoryFromObject`, `instructions.NewStructureSummary` and `tree.Open`.  
+Each of them returns an error, so a caller sees a compile error before any read. Both factory constructors return `(*ComponentFactory, error)`.  
 `resource.NewAccessor` and the CEL runner are internal. `NewComponentFactoryFromObject` builds a factory from an object.  
-`NewComponentFactory` takes a `ComponentAccessor`, for example a mock in tests.  
+`NewComponentFactory` takes a `ComponentAccessor`, for example a mock in tests. It compiles the definition first.  
+The accessor then receives compiled component definitions, which have only `read` and `write`.  
 Compilation validates the definition, expands each shared location into `read` and `write`, and compiles the CEL programs.  
 After compilation, SDK code sees only `read` and `write`. The operator's validating webhook runs the same check on create and update.  
 The validator is also available to SDK callers:
@@ -26,7 +28,10 @@ if err := kartav1alpha2.NewKartaValidator(kserveKarta).Validate(); err != nil {
 }
 ```
 
-Validation checks field shapes, compiles CEL and rejects unavailable inputs. A valid definition returns no error.
+Validation checks field shapes, compiles CEL and rejects unavailable inputs. A valid definition returns no error.  
+A field in the wrong place, such as `write.default`, has no Go field, so permissive decoding drops it before validation.  
+`kli validate` and SDK callers that read definition files therefore decode strictly, which rejects unknown fields.  
+The API server also drops unknown fields, unless the client asks for strict field validation. `kubectl` asks for it by default.
 
 | Invalid definition | Example |
 | --- | --- |
@@ -93,18 +98,27 @@ The SDK evaluates each read, write and match once for each instance. Getters ret
 For IDs `["gpu", "cpu"]`, the `"gpu"` instance has `instance = "gpu"` and `index = 0`.  
 A read that returns `resource.ErrValueNotFound` affects only its own instance. The other instances keep their values.  
 Without `instanceIds`, the component has one instance with `instance = ""` and `index = 0`.  
-If its Pod location is missing or its match is false, its reads return `resource.ErrValueNotFound`. The component is then absent, which is not an error.  
+The Pod location of a component is its `podTemplateSpec` or `podSpec` location.  
+If a component defines one, and that location is missing or its match is false, the component is absent, which is not an error.  
+A missing fragment, such as `schedulerName`, never makes a component absent.  
+A component with no `podTemplateSpec` or `podSpec`, such as the LeaderWorkerSet `group`, is always present.  
+A component that the workload runs without its own template reads a fallback with `orValue`.  
+For example, the LeaderWorkerSet `leader` reads `leaderTemplate`, or `workerTemplate` when `leaderTemplate` is missing, as LeaderWorkerSet does.  
+Its write match requires `leaderTemplate`, so a merge patch never creates a partial leader template.  
 Variables do not receive `instance` or `index`, so each variable is evaluated once for each workload.  
 Write expressions cannot read the caller's new value.
 
 The ID expression returns a list. An empty or duplicate ID fails the component with `resource.ErrInstanceMismatch`. An empty list means no instances.  
 The `karta` package from the Workload front door KEP returns the same sentinel, for example as an alias.  
 Each path is evaluated for its own ID, so the number of values always matches the number of IDs.  
-The SDK keeps the order of the list, and `index` is the position in it.  
+`index` is the position of the ID in the evaluated list. Getters and the tree return instances keyed or sorted by ID, so callers never see this order.  
 IDs from a list must map it without a filter or a sort, so `index` addresses the same entry in the workload.  
-Compilation enforces part of this rule. If a read, write or match of the component uses `index`, the SDK walks the parsed syntax tree of the ID expression.  
+Compilation enforces part of this rule. If a read, write or match of the component uses `index`, the SDK walks a set of parsed syntax trees.  
+The set holds the ID expression and every variable that it uses, directly or through other variables.  
 It rejects a call to `sort`, `sortBy`, `reverse`, `slice` or `distinct`, and a `filter` or three-argument `map` macro.  
-The SDK cannot detect every reorder. For example, `a + b` shifts the positions of `b` without an error. The recorded e2e flow proves the order.  
+It also rejects a read of `references`, because a reference list has its own order.  
+The SDK cannot detect every reorder. For example, `a + b` shifts the positions of `b` without an error.  
+Read parity tests compare the jq and CEL values of each instance, keyed by ID, on every catalog recording.  
 IDs from map keys must use `.sort()`, because CEL map keys have no fixed order.
 
 The SDK compiles each definition revision once and reuses the CEL programs.  
@@ -114,12 +128,19 @@ The evaluator supports cel-go optional values, strings and list extensions.
 CEL receives workload and reference data as plain maps, lists and values.  
 Before evaluation, the SDK removes map entries whose value is null from the workload, the references and each Pod.  
 List elements stay in place, so `index` still addresses the same entry. Writes apply to the original object.  
-`orValue` then replaces a null value as well as a missing value. This gives the jq `//` result for every catalog definition.  
+This matches what the API server stores, because it removes null map values unless the schema allows them.  
+Offline input with a null map value loses that entry, unlike jq. For example, Dynamo `spec.services: {worker: null}` has no `worker` instance.  
+`orValue` then replaces a null value as well as a missing value. On a single value, this gives the jq `//` result.  
+On a stream, jq applies `//` once to the whole stream. RayService `workerGroupSpecs[].replicas // 1` is an example.  
+With one worker that has no `replicas` and one with `replicas: 2`, jq returns `[2]`, and `v1alpha1` fails with a count mismatch.  
+CEL applies the default to each instance and returns 1 and 2.  
 Results must have the expected type: a boolean for a match or a string for a write path.  
 Instance IDs are strings: a list of strings from `instanceIds`, and one string from a Pod instance selector.  
 Authors convert other types with `string(x)`, so the workload and the Pod use the same text.  
 A scale value is a CEL integer, a double with no fraction, or a string that holds a base-10 integer. It must fit in int32.  
 The string form reads Knative annotations such as `autoscaling.knative.dev/min-scale: "2"` with a location `read`.  
+Two Knative inputs change from `v1alpha1`. The jq `tonumber` reads `"2e0"` as 2, and the CEL read returns an error.  
+A `max-scale` value that is not a number was absent through `tonumber?`, and is now an error. Knative's own webhook rejects both inputs.  
 A scale write sends an integer, so a field that keeps scale in a string sets `read` only:
 
 ```yaml
@@ -177,10 +198,7 @@ const (
     MaxReplicas       Field = "maxReplicas"
 )
 
-var (
-    ErrFieldNotWritable = errors.New("field is not writable")
-    ErrNotSuspendable   = errors.New("root component has no suspend actions")
-)
+var ErrFieldNotWritable = errors.New("field is not writable")
 ```
 
 Each `Field` value is the key of its accessor in `specDefinition`, `fragmentedPodSpecDefinition` or `scaleDefinition`.  
@@ -218,9 +236,11 @@ Update errors return to the application. After a resource-version conflict, it f
 `Mutate(ctx, writes...)` applies one batch atomically. A later call starts from the last successful batch.  
 It resolves all matches and destinations against the starting workload.  
 Fields that are not writable, invalid pointers, duplicate or overlapping targets, and unknown or duplicate instance IDs all fail before mutation.  
+Two fields with the same location, such as the KServe transformer `podSpec` and `metadata`, therefore need two `Mutate` calls.  
+The caller then saves once with `Update`, so the API server still receives one change.  
 It then applies each JSON Merge Patch to a private copy. Missing object parents are created, but paths through scalars or missing array entries fail.  
 Finally, it checks workload identity and extracts the tree again with a new factory. The updated object and tree become available together only if every operation succeeds.  
-The extraction is a validity check: the batch fails if any read fails. It compares no values.  
+The extraction is a validity check. The batch fails if any read returns an error other than `resource.ErrValueNotFound`. It compares no values.  
 A write can change what another component reads, when that component reads the same location or a value computed from it.  
 For example, a Grove clique's replica count is the root `spec.replicas` times the clique's own replicas. A write to the root count changes both.
 
@@ -255,23 +275,14 @@ Fields that the Go types in `corev1` do not know stay in place.
 
 ### Suspend and resume
 
-`editor.Suspend(ctx)` applies the root component's suspend actions. `editor.Resume(ctx)` applies its resume actions.  
-`editor.IsSuspendable()` reports whether the root declares them. Without them, both calls return `ErrNotSuspendable`.  
+Only the root component declares suspend and resume actions. The validator rejects them on any other component.  
+`Component.Suspend` and `Component.Resume` keep their API. On a component without actions, both do nothing, as in `v1alpha1`.  
+Each action names a write location instead of a jq path.  
 The actions run in their listed order on a private copy, as one atomic batch. A later action can overwrite an earlier one.  
-An action sets its location to exactly its value, as jq `Assign` does in v1alpha1. It does not merge.  
-A `null` value removes the key at the location. A missing key is not an error.  
-Action locations follow the write rules. A false match is an error, and missing object parents are created.  
-A path through a scalar or a missing array entry fails.  
-Each action runs once per instance, with `instance` and `index`. Suspending a suspended workload succeeds and changes nothing.
-
-### Pod-template helpers
-
-`Mutate` writes one field at a time, so a caller must know which fields a definition maps.  
-A pod-template helper can hide that choice. It builds a `corev1.PodTemplateSpec` for each instance from `Get` and runs the caller's callback on it.  
-It then turns each changed field into a `Write` for the field that the definition maps, and applies all writes in one `Mutate`.  
-For a changed list, it edits the raw array from `Get`, so fields that `corev1` does not know stay in place.  
-A callback error keeps its own cause. The helper wraps it with the component and instance, and adds no sentinel.  
-Such a helper is a separate proposal. This design defines only the engine below it: `tree.Open`, `Get` and `Mutate`.
+If an action fails, the workload keeps none of the changes.  
+An action sets its location to exactly its value. It does not merge like `Mutate`.  
+A `null` value removes the key at the location. jq `Assign` stored a null instead. A missing key is not an error.  
+Action locations follow the write rules, and each action runs once for each instance.
 
 ## Reading a value
 
@@ -279,7 +290,10 @@ This read uses the KEP's original InferenceService, with image `ghcr.io/example/
 Its predictor component exposes the mapped container through a typed getter:
 
 ```go
-factory := resource.NewComponentFactoryFromObject(kserveKarta, inferenceService)
+factory, err := resource.NewComponentFactoryFromObject(kserveKarta, inferenceService)
+if err != nil {
+    return err
+}
 predictor, err := factory.GetComponent("predictor")
 if err != nil {
     return err
@@ -302,7 +316,10 @@ The [LeaderWorkerSet example](../../examples/quickstart/lws.yaml) has a `group` 
 `lwsKarta` is its catalog definition converted to CEL; `leaderWorkerSet` is the example decoded as an unstructured object:
 
 ```go
-factory := resource.NewComponentFactoryFromObject(lwsKarta, leaderWorkerSet)
+factory, err := resource.NewComponentFactoryFromObject(lwsKarta, leaderWorkerSet)
+if err != nil {
+    return err
+}
 workload, err := tree.Build(ctx, factory)
 if err != nil {
     return err
@@ -342,6 +359,8 @@ fmt.Println(component)
 ```
 
 The result is `predictor`. Pod selectors evaluate against the Pod as `object`.  
+A `componentTypeSelector` read that returns `resource.ErrValueNotFound` means that the Pod does not match, as in `v1alpha1`.  
+For example, a LeaderWorkerSet leader Pod has no `leader-name` annotation, so the `worker` selector does not match it.  
 With the InferenceService factory from the read example, `instructions.InferPodComponentInstance(ctx, querier, component, factory)` returns its instance ID as a `*string`.  
 This predictor has one unnamed instance, so the result is nil.
 
@@ -374,6 +393,9 @@ For the KEP's KServe definition, the result is `service [model]`. A transformer 
 `ExtractGroupKeysFor` evaluates that member's CEL `groupByExpressions` against the Pod.  
 Each key must be a non-empty string. Otherwise the call returns an error that names the member and the expression index.  
 The application collects Pods with the same workload identity, group name and ordered keys. The consuming scheduler admits each group as a gang.  
+KAI builds a gang name from the workload UID and the keys joined with `-`. It leaves out the group name.  
+Two groups with equal keys therefore share one KAI gang. So do key lists such as `["a-b", "c"]` and `["a", "b-c"]`.  
+No catalog definition hits this, because each has one group and its keys come from workload labels.  
 Pod collection, scheduler PodGroup resources and scheduling remain outside the SDK.
 
 A consuming scheduler gets the minimum Pod count of a gang from the SDK:
@@ -395,9 +417,17 @@ The count covers the whole component subtree, not one gang that group keys make.
 For the LeaderWorkerSet catalog definition with two groups of three Pods, `group` returns 18.  
 This is a known limitation of the current SDK. A fix changes the gang sizes that schedulers use, so it is outside this design.
 
+A gang with several members has the opposite problem. The count covers one member, not the whole gang.  
+For KServe with predictor `minReplicas: 2` and transformer `minReplicas: 1`, a predictor Pod gets 2 and a transformer Pod gets 1.  
+Both Pods join the same gang, so a scheduler that sets the gang minimum from each Pod changes it between 2 and 1. The correct minimum is 3.  
+This is also a known limitation of the current SDK, and a fix also changes gang sizes.  
+A follow-up adds a gang-level count that sums the counts of all members of the group.
+
 The function reads scales through the factory, so the reference rules apply.  
-References are off unless the factory has a reference source. A scheduler without RBAC for the referenced kinds passes none.  
-A scale read that needs a reference then fails, unless its expression has a fallback such as `"trainingRuntime" in references ? ... : 1`.
+`WithReferencesEnabled` defaults to true. A scale read that depends on references then fails when the factory has no reference source.  
+The failure comes before CEL runs, so a fallback in the expression does not help.  
+A scheduler without RBAC for the referenced kinds creates its factory with `WithReferencesEnabled(false)`.  
+Its expressions then see an empty `references` map, and a fallback such as `"trainingRuntime" in references ? ... : 1` returns 1.
 
 ## References
 
@@ -429,8 +459,11 @@ The controller-runtime adapter uses the application's reader and REST mapper:
 
 ```go
 reader := ctrlreader.New(mgr.GetAPIReader(), mgr.GetRESTMapper())
-factory := resource.NewComponentFactoryFromObject(trainJobKarta, trainJob,
+factory, err := resource.NewComponentFactoryFromObject(trainJobKarta, trainJob,
     resource.WithReferenceReader(reader))
+if err != nil {
+    return err
+}
 root, err := factory.GetRootComponent()
 if err != nil {
     return err
@@ -458,8 +491,11 @@ An application that already has the runtime can pass it directly:
 resolved := references.ResolvedReferences{
     "trainingRuntime": references.NewLookupValue(runtimeObject),
 }
-factory := resource.NewComponentFactoryFromObject(trainJobKarta, trainJob,
+factory, err := resource.NewComponentFactoryFromObject(trainJobKarta, trainJob,
     resource.WithReferences(resolved))
+if err != nil {
+    return err
+}
 ```
 
 `runtimeObject` is the KEP runtime as an `*unstructured.Unstructured`. Each reference holds a lookup result or list:
@@ -524,12 +560,18 @@ Without them, it uses the Deployment's `Available` condition. A successful empty
 The proposed Go option chooses whether this factory uses references:
 
 ```go
-withPods := resource.NewComponentFactoryFromObject(deploymentKarta, deployment,
+withPods, err := resource.NewComponentFactoryFromObject(deploymentKarta, deployment,
     resource.WithReferencesEnabled(true),
     resource.WithReferenceReader(reader))
+if err != nil {
+    return err
+}
 
-statusOnly := resource.NewComponentFactoryFromObject(deploymentKarta, deployment,
+statusOnly, err := resource.NewComponentFactoryFromObject(deploymentKarta, deployment,
     resource.WithReferencesEnabled(false))
+if err != nil {
+    return err
+}
 ```
 
 `WithReferencesEnabled` defaults to true and is also accepted by `tree.Open`. False prevents reference reads and exposes an empty `references` map, even if values were supplied.  
@@ -578,6 +620,7 @@ With references enabled and supplied values, a mutation cannot change a referenc
 
 ## Release verification
 
-Release tests compare status results on existing recordings and check that jq and CEL mutations produce equivalent objects.  
+Release tests compare status results and every instance value on existing recordings, keyed by instance ID.  
+They also check that jq and CEL mutations produce equivalent objects, including a write to one instance.  
 New recordings cover Pod mapping and grouping. Tests also cover match failures, null patch rejection, both reference sources, changed reference recipes, and the KEP's schema and migration cases.  
 Source and API changes also require generated-manifest and presubmit checks.
