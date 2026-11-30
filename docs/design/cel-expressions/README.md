@@ -12,8 +12,7 @@ Karta definitions use `*kartav1alpha2.Karta`; decoded workloads use `*unstructur
 
 ## Validation
 
-Most Karta users run the SDK without the Karta operator, so the SDK checks every definition itself.  
-Each SDK entry point compiles the definition before it uses it: `resource.NewComponentFactory`, `resource.NewComponentFactoryFromObject`, `instructions.NewStructureSummary` and `tree.Open`.  
+The SDK checks every definition itself. Each SDK entry point compiles the definition before it uses it: `resource.NewComponentFactory`, `resource.NewComponentFactoryFromObject`, `instructions.NewStructureSummary` and `tree.Open`.  
 Each of them returns an error, so a caller sees a compile error before any read. Both factory constructors return `(*ComponentFactory, error)`.  
 `resource.NewAccessor` and the CEL runner are internal. `NewComponentFactoryFromObject` builds a factory from an object.  
 `NewComponentFactory` takes a `ComponentAccessor`, for example a mock in tests. It compiles the definition first.  
