@@ -297,18 +297,49 @@ A path expression that adds a key from outside the schema, such as a label key, 
 A field sets a shared location, or it sets `read`, `write`, or both. It never sets a shared location together with `read` or `write`.  
 `write` is a location. `read` is a location, or an `expression` that computes the value.  
 A shared location is the short form of the same location in both `read` and `write`.  
-These two fields have the same meaning:
+A field can take any of these forms:
 
 ```yaml
+# Shared location: one place for read and write.
 schedulerName:
   path: /spec/predictor/schedulerName
 ---
+# Shared location with a match: read and write apply only when it is true.
 schedulerName:
+  matchExpression: has(object.spec.predictor)
+  path: /spec/predictor/schedulerName
+---
+# Shared computed location: the place depends on the instance.
+schedulerName:
+  pathExpression: '"/spec/components/" + string(index) + "/podTemplate/spec/schedulerName"'
+---
+# Read only, with a computed value. The SDK rejects writes.
+image:
   read:
-    path: /spec/predictor/schedulerName
+    expression: object.?spec.?predictor.?model.?image
+---
+# Separate read and write, each with its own location and match.
+container:
+  read:
+    matchExpression: variables.containerKeys.size() > 0
+    expression: object.spec.predictor[variables.containerKeys[0]]
+  write:
+    matchExpression: variables.containerKeys.size() == 1
+    pathExpression: '"/spec/predictor/" + variables.containerKeys[0]'
+---
+# Read only at a fixed place, with a default for a missing value.
+replicas:
+  read:
+    path: /spec/replicas
+    default: 1
+---
+# Write only: the field has no read.
+schedulerName:
   write:
     path: /spec/predictor/schedulerName
 ```
+
+A read can also use `pathExpression`. A shared location or a location read can set `default`; a write or an expression read cannot.
 
 A read after a write returns the stored value, which is the merged result for a map.  
 A field without `write` is read-only, and the SDK rejects changes to it.
@@ -357,10 +388,16 @@ Each path is evaluated for its own ID, so there is always one value for each ID.
 
 #### Component presence
 
-The Pod location of a component is its `podTemplateSpec` or `podSpec` location.  
-If that location is missing or its match is false, the component is absent, which is not an error. A missing fragment, such as `schedulerName`, never makes it absent.  
-A component with no Pod location is always present. A component without its own template reads a fallback, as the LeaderWorkerSet `leader` reads `workerTemplate`.  
-A Pod selector read that returns `ErrValueNotFound` means no match. A missing replica key is an error.
+A component is present when the workload has it. The SDK decides this from the component's Pod location, which is its `podTemplateSpec` or `podSpec` location:
+
+- The location exists and its match is true: the component is present.
+- The location is missing, or its match is false: the component is absent. This is not an error. An LLMInferenceService without `spec.prefill` has no prefill component.
+- The component has no Pod location, such as the LeaderWorkerSet `group`: the component is always present.
+
+Other fields never decide presence. A missing `schedulerName` returns `ErrValueNotFound` for that field only, and the component stays present.  
+A component that the workload runs without its own template reads a fallback. The LeaderWorkerSet `leader` reads `leaderTemplate`, or `workerTemplate` when `leaderTemplate` is missing.
+
+Two other reads have fixed rules. A Pod selector read that returns `ErrValueNotFound` means the Pod does not belong to the component. A missing replica key is an error, not zero replicas.
 
 #### Matches and limits
 
@@ -371,21 +408,8 @@ A match must return a boolean; errors never mean false.
 A scale write sends an integer, so a scale kept in a string, such as a Knative annotation, is read-only.  
 Each evaluation has a default cost limit of 1,000,000 and a timeout of 1 second. Exceeding either is an error.
 
-#### Mapping from v1alpha1
+#### Expression inputs
 
-| Current API | Proposed API |
-| --- | --- |
-| `containerPath`, `podSpecPath`, `replicasPath`, other value paths | `container`, `podSpec`, `replicas`, each with a shared location, or `read`, `write`, or both |
-| `instanceIdPath` | `instanceIds.read.expression`, which returns the ID list; read-only |
-| Condition `path` and selector `keyPath`/`idPath` | `read` inside the same definition or selector: a location or an `expression` |
-| `phaseDefinition.path` | `phaseDefinition.read`: a location or an `expression`. `Status.Phase` keeps the raw phase, and `byPhase` matchers keep working |
-| `groupByKeyPaths` | `groupByExpressions`; evaluated separately for each Pod |
-| Status matcher `byExpression.expression` | CEL boolean: `true` matches the status; remove `expectedResult` |
-| Suspend/resume action `path` and JSON `value` | Root component action `write` location and the same JSON `value`. The value replaces what is at the location, and `null` removes the key |
-| No shared expressions | `spec.variables[{name, expression}]` |
-| No external inputs | `spec.structureDefinition.references` |
-
-Component kinds, ownership and scheduling structure retain their current shape.  
 Workload reads and shared variables use the root workload as `object`.  
 Pod selectors and grouping expressions run separately for each Pod, with that Pod as `object`. They do not receive shared variables or references.  
 Reference recipes see only the root workload.
@@ -544,37 +568,17 @@ Gang scheduling asks a consuming scheduler to admit a whole group together.
 
 `v1alpha2` keeps both grouping formats of `v1alpha1`:
 
-| Format | Gangs it makes | Change in `v1alpha2` |
-| --- | --- | --- |
-| `podGroups` | One gang for each set of Pods with equal grouping keys | `groupByKeyPaths` (jq) becomes `groupByExpressions` (CEL). The format is no longer deprecated. |
-| `podGroup` | One gang for the whole workload, with one SubGroup for each listed component and optional topology | None. It has no expressions. |
+- `podGroups` makes one gang for each set of Pods with equal grouping keys. Its jq `groupByKeyPaths` become CEL `groupByExpressions`, and the format is no longer deprecated.
+- `podGroup` makes one gang for the whole workload. It has no expressions and does not change.
 
-`podGroup` cannot split one workload into several gangs. LeaderWorkerSet needs one gang for each replica group, so it uses `podGroups`.  
-All catalog definitions that declare grouping use `podGroups`.  
-In `v1alpha1`, KAI uses `podGroup` when a definition sets both, but the SDK grouping helpers read only `podGroups`.  
-In `v1alpha2`, the validator rejects a definition that sets both, so KAI and the SDK always agree.
-
-`v1alpha2` removes the `filters` field from `podGroups` members. No catalog definition uses it.  
-A Pod joins the member that names its component. Without one, it joins the member that names its nearest parent component.  
-Without filters, a second member for the same component never matches.  
-The validator therefore rejects a definition in which two members, in any group, name the same component.  
-A definition that used filters to split one component into two named groups uses one group with a conditional key instead:
-
-```yaml
-groupByExpressions:
-  - object.metadata.labels["app"]
-  - >-
-    "nvidia.com/gpu" in object.?spec.?containers[?0].?resources.?limits.orValue({})
-    ? "gpu" : "no-gpu"
-```
-
-The Pods then form separate gangs, as before. KAI names a gang by the workload UID and the keys, so the group name does not change the result.  
-A filter that excluded Pods from every member has no replacement. In `v1alpha1`, KAI already returned an error for such a Pod.  
+A definition sets at most one of the two, so KAI and the SDK always group Pods the same way.  
+`v1alpha2` removes the `filters` field. No catalog definition uses it, but the [Technical Guide](../../Technical%20Guide.md) shows it, so custom definitions may.  
+Such a definition splits one component with a conditional grouping key instead, such as `"gpu"` or `"no-gpu"`.  
+A Pod joins the member that names its component or its nearest parent, so two members cannot name the same component.  
 The SDK computes the minimum Pod count of a gang from the component scales, as in `v1alpha1`. The [implementation design](../../design/cel-expressions/README.md#scheduling-groups) describes the calculation.
 
-The [LeaderWorkerSet Karta from v0.3.0](https://github.com/dsx-ai-factory/workload-map/blob/bb13880e96e77087f074d6a04e5b6696762f6d3f/docs/catalog/leaderworkerset-x-k8s-io-leaderworkerset-v1.yaml#L76-L84) groups Pods by workload name and group index.  
-The scheduling structure stays the same.  
-The grouping expressions change from jq to CEL:
+Each grouping expression runs once for each Pod, with that Pod as `object`, and returns a non-empty string.  
+The [LeaderWorkerSet Karta from v0.3.0](https://github.com/dsx-ai-factory/workload-map/blob/bb13880e96e77087f074d6a04e5b6696762f6d3f/docs/catalog/leaderworkerset-x-k8s-io-leaderworkerset-v1.yaml#L76-L84) groups Pods by workload name and group index:
 
 ```diff
  spec:
@@ -592,21 +596,7 @@ The grouping expressions change from jq to CEL:
 +                - object.metadata.labels[?"leaderworkerset.sigs.k8s.io/group-index"].orValue("0")
 ```
 
-The SDK evaluates both expressions for each Pod, with that Pod as `object`.  
-Each grouping expression must return a non-empty string. A missing value, an empty string or another type is an error.  
-Use `string()` to convert a number, and `lowerAscii()` to make a key lowercase.  
-The SDK does not check name rules for keys. Each consumer checks the names that it builds from them.  
-For four Pods, the two label values produce these keys:
-
-| Pod | Workload name label | Group index label | Grouping key |
-| --- | --- | --- | --- |
-| `leader-0` | `demo` | `"0"` | `["demo", "0"]` |
-| `worker-0` | `demo` | `"0"` | `["demo", "0"]` |
-| `leader-1` | `demo` | `"1"` | `["demo", "1"]` |
-| `worker-1` | `demo` | `"1"` | `["demo", "1"]` |
-
-Matching keys form two groups: `leader-0` with `worker-0`, and `leader-1` with `worker-1`.  
-The consuming scheduler admits each group as a gang.
+Pods with equal keys form one gang, so `leader-0` and `worker-0` share a gang, and `leader-1` and `worker-1` share another.
 
 ### Status mapping
 
