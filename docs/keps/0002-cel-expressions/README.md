@@ -36,11 +36,11 @@ They can change the fallback or add conditions without changing SDK code.
 
 ### Goals
 
-- Make Karta easier to use for cluster admins who already use [CEL in Kubernetes](https://kubernetes.io/docs/reference/using-api/cel/).
 - Use CEL for reads, match expressions and computed write paths.
 - Keep new values and patch application in the SDK.
 - Read references through the caller's client or supplied objects.
 - Limit the cost and the run time of each CEL evaluation, so that one definition cannot stall or overload the program that uses the SDK.
+- Make Karta easier to use for cluster admins who already use [CEL in Kubernetes](https://kubernetes.io/docs/reference/using-api/cel/).
 
 ### Non-goals
 
@@ -133,9 +133,7 @@ spec:
                   variables.containerKeys.map(k, object.spec.predictor[k])
               write:
                 matchExpression: variables.containerKeys.size() == 1
-                pathExpression: >-
-                  "/spec/predictor/" +
-                  variables.containerKeys[0].replace("~", "~0").replace("/", "~1")
+                pathExpression: '"/spec/predictor/" + variables.containerKeys[0]'
 ```
 
 `object` is the InferenceService, not its Deployment or Pod.  
@@ -143,7 +141,7 @@ The Karta does not name the model key. It finds the key in the workload.
 In the InferenceService at the start of this section, the model is under `spec.predictor.model`, so `containerKeys` finds `model`.  
 The read returns that object, and the write returns `/spec/predictor/model`.  
 If a user keeps the model under a framework key, such as `spec.predictor.sklearn`, the same Karta finds `sklearn` and the write returns `/spec/predictor/sklearn`.  
-The two replacements escape a key as a JSON Pointer.
+The key needs no escaping, because the KServe schema allows only fixed field names under `spec.predictor`.
 
 The caller supplies `{image: ghcr.io/example/inference:v2}` as a merge patch at that location.  
 The result has the new image and the original `storageUri`.  
@@ -240,9 +238,7 @@ spec:
                   variables.containerKeys.map(k, object.spec.predictor[k])
               write:
                 matchExpression: variables.containerKeys.size() == 1
-                pathExpression: >-
-                  "/spec/predictor/" +
-                  variables.containerKeys[0].replace("~", "~0").replace("/", "~1")
+                pathExpression: '"/spec/predictor/" + variables.containerKeys[0]'
             priorityClassName:
               path: /spec/predictor/priorityClassName
         scaleDefinition:
@@ -295,6 +291,7 @@ spec:
 
 A location names one place in the object. It has exactly one of `path` or `pathExpression`, and an optional `matchExpression`.  
 A fixed path is a JSON Pointer ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)) such as `/spec/predictor/schedulerName`; a path expression returns one.  
+A path expression that adds a key from outside the schema, such as a label key, escapes `~` as `~0` and then `/` as `~1`.  
 `path: ""` selects the workload root, as needed for a standalone Pod's `podTemplateSpec`.
 
 A field sets a shared location, or it sets `read`, `write`, or both. It never sets a shared location together with `read` or `write`.  
@@ -353,7 +350,7 @@ specDefinition:
 ```
 
 A path that uses `index` needs the IDs in list order.  
-Validation checks the ID expression and the variables it uses. It rejects `sort`, `sortBy`, `reverse`, `slice`, `distinct`, `filter`, the three-argument `map` and reads of `references`.  
+Validation checks the ID expression and the variables it uses. It rejects `sort`, `sortBy`, `reverse`, `slice`, `distinct`, `filter`, `flatten`, the three-argument `map` and reads of `references`.  
 The check misses some reorders, such as joining two lists with `+`. Read parity tests on every catalog recording cover these cases.  
 IDs from map keys must use `.sort()`, because CEL map keys have no fixed order. Paths into a map use `instance` as the key, so their order does not matter.  
 Each path is evaluated for its own ID, so there is always one value for each ID. This removes the count mismatch in open decision 4 of the [Workload front door KEP](https://github.com/dsx-ai-factory/workload-map/pull/687).
