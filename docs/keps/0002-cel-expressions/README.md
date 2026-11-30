@@ -12,7 +12,8 @@
 ## Summary
 
 Replace jq with [CEL](https://kubernetes.io/docs/reference/using-api/cel/) in Karta definitions.  
-Separate read expressions from write locations, with an optional match expression on each.  
+Separate reads from write locations, with an optional match expression on each.  
+A read uses a location or a CEL expression. A field that reads and writes one location states it once.  
 Read named references through a Kubernetes reader or objects supplied by the caller.  
 The SDK changes the workload locally; the caller saves it to Kubernetes.
 
@@ -20,7 +21,7 @@ The SDK changes the workload locally; the caller saves it to Kubernetes.
 
 ## Motivation
 
-The KServe example below shows how CEL can make a complex mapping easier to follow.  
+The KServe example below shows how CEL makes the behavior of a complex mapping explicit.  
 KServe can keep a model under `spec.predictor.model`, `spec.predictor.sklearn`, or another predictor key.  
 Today one jq path finds that model for both reads and writes.  
 Separate CEL rules show what is read and where a change goes.  
@@ -35,16 +36,16 @@ They can change the fallback or add conditions without changing SDK code.
 
 ### Goals
 
-- Make Karta easier to use for cluster admins who already use [CEL in Kubernetes](https://kubernetes.io/docs/reference/using-api/cel/).
 - Use CEL for reads, match expressions and computed write paths.
 - Keep new values and patch application in the SDK.
 - Read references through the caller's client or supplied objects.
+- Limit the cost and the run time of each CEL evaluation, so that one definition cannot stall or overload the program that uses the SDK.
+- Make Karta easier to use for cluster admins who already use [CEL in Kubernetes](https://kubernetes.io/docs/reference/using-api/cel/).
 
 ### Non-goals
 
 Writes to references and cross-namespace references.  
-The SDK does not start watches or retry loops, even when given a Kubernetes reader. The supplied reader can provide caching and retries.  
-The [implementation design](../../design/cel-expressions/README.md) explains the SDK interfaces and execution order.
+The SDK does not start watches or retry loops, even when given a Kubernetes reader. The supplied reader can provide caching and retries.
 
 ## Proposal
 
@@ -72,8 +73,7 @@ The [KServe Karta from v0.3.0](https://github.com/dsx-ai-factory/workload-map/bl
 Read it from left to right:
 
 - `.spec.predictor` reads the predictor from the InferenceService.
-- `.[]?` visits its values.  
-  `?` suppresses an error if the predictor is not an object or array.
+- `.[]?` visits its values.
 - `select(...)` keeps objects whose `storageUri` is neither null nor false. An empty string still matches.
 
 For the input above, the result is the model object:
@@ -91,7 +91,7 @@ For writing, the [jq runner from v0.3.0](https://github.com/dsx-ai-factory/workl
 (.spec.predictor | ( (.[]? | select(type == "object" and .storageUri)))) = $val
 ```
 
-`Assign` replaces the selected object.  
+The runner's `Assign` function builds this expression from the definition's path. The `=` replaces the selected object.  
 `$val` must therefore include the entire model, including `storageUri`, even when only the image changes.
 
 CEL solves the same case by separating the jobs.  
@@ -133,15 +133,15 @@ spec:
                   variables.containerKeys.map(k, object.spec.predictor[k])
               write:
                 matchExpression: variables.containerKeys.size() == 1
-                pathExpression: >-
-                  "/spec/predictor/" +
-                  variables.containerKeys[0].replace("~", "~0").replace("/", "~1")
+                pathExpression: '"/spec/predictor/" + variables.containerKeys[0]'
 ```
 
-`object` is the InferenceService, not its Deployment or Pod. `containerKeys` is `["model"]`.  
-The read returns the model object; the write returns `/spec/predictor/model`.  
-For a `sklearn` entry, the same definition returns `/spec/predictor/sklearn`.  
-The two replacements escape a key as a JSON Pointer.
+`object` is the InferenceService, not its Deployment or Pod.  
+The Karta does not name the model key. It finds the key in the workload.  
+In the InferenceService at the start of this section, the model is under `spec.predictor.model`, so `containerKeys` finds `model`.  
+The read returns that object, and the write returns `/spec/predictor/model`.  
+If a user keeps the model under a framework key, such as `spec.predictor.sklearn`, the same Karta finds `sklearn` and the write returns `/spec/predictor/sklearn`.  
+The key needs no escaping, because the KServe schema allows only fixed field names under `spec.predictor`.
 
 The caller supplies `{image: ghcr.io/example/inference:v2}` as a merge patch at that location.  
 The result has the new image and the original `storageUri`.  
@@ -162,6 +162,10 @@ apiVersion: run.ai/v1alpha2
 kind: Karta
 metadata:
   name: serving-kserve-io-inferenceservice-v1beta1
+  labels:
+    karta.run.ai/group: serving.kserve.io
+    karta.run.ai/version: v1beta1
+    karta.run.ai/kind: InferenceService
 spec:
   variables:
     - name: containerKeys
@@ -183,7 +187,7 @@ spec:
       statusDefinition:
         conditionsDefinition:
           read:
-            expression: object.?status.?conditions.orValue(null)
+            path: /status/conditions
           typeFieldName: type
           statusFieldName: status
           messageFieldName: message
@@ -214,35 +218,17 @@ spec:
         specDefinition:
           fragmentedPodSpecDefinition:
             schedulerName:
-              read:
-                expression: object.?spec.?predictor.?schedulerName.orValue(null)
-              write:
-                path: /spec/predictor/schedulerName
+              path: /spec/predictor/schedulerName
             labels:
-              read:
-                expression: object.?spec.?predictor.?labels.orValue(null)
-              write:
-                path: /spec/predictor/labels
+              path: /spec/predictor/labels
             annotations:
-              read:
-                expression: object.?spec.?predictor.?annotations.orValue(null)
-              write:
-                path: /spec/predictor/annotations
+              path: /spec/predictor/annotations
             podAffinity:
-              read:
-                expression: object.?spec.?predictor.?affinity.?podAffinity.orValue(null)
-              write:
-                path: /spec/predictor/affinity/podAffinity
+              path: /spec/predictor/affinity/podAffinity
             nodeAffinity:
-              read:
-                expression: object.?spec.?predictor.?affinity.?nodeAffinity.orValue(null)
-              write:
-                path: /spec/predictor/affinity/nodeAffinity
+              path: /spec/predictor/affinity/nodeAffinity
             containers:
-              read:
-                expression: object.?spec.?predictor.?containers.orValue(null)
-              write:
-                path: /spec/predictor/containers
+              path: /spec/predictor/containers
             container:
               read:
                 matchExpression: variables.containerKeys.size() > 0
@@ -252,29 +238,18 @@ spec:
                   variables.containerKeys.map(k, object.spec.predictor[k])
               write:
                 matchExpression: variables.containerKeys.size() == 1
-                pathExpression: >-
-                  "/spec/predictor/" +
-                  variables.containerKeys[0].replace("~", "~0").replace("/", "~1")
+                pathExpression: '"/spec/predictor/" + variables.containerKeys[0]'
             priorityClassName:
-              read:
-                expression: object.?spec.?predictor.?priorityClassName.orValue(null)
-              write:
-                path: /spec/predictor/priorityClassName
+              path: /spec/predictor/priorityClassName
         scaleDefinition:
           minReplicas:
-            read:
-              expression: object.?spec.?predictor.?minReplicas.orValue(null)
-            write:
-              path: /spec/predictor/minReplicas
+            path: /spec/predictor/minReplicas
           maxReplicas:
-            read:
-              expression: object.?spec.?predictor.?maxReplicas.orValue(null)
-            write:
-              path: /spec/predictor/maxReplicas
+            path: /spec/predictor/maxReplicas
         podSelector:
           componentTypeSelector:
             read:
-              expression: object.?metadata.?labels[?"component"].orValue(null)
+              path: /metadata/labels/component
             value: predictor
       - name: transformer
         kind:
@@ -284,30 +259,18 @@ spec:
         ownerRef: inferenceservice
         specDefinition:
           podSpec:
-            read:
-              expression: object.?spec.?transformer.orValue(null)
-            write:
-              path: /spec/transformer
+            path: /spec/transformer
           metadata:
-            read:
-              expression: object.?spec.?transformer.orValue(null)
-            write:
-              path: /spec/transformer
+            path: /spec/transformer
         scaleDefinition:
           minReplicas:
-            read:
-              expression: object.?spec.?transformer.?minReplicas.orValue(null)
-            write:
-              path: /spec/transformer/minReplicas
+            path: /spec/transformer/minReplicas
           maxReplicas:
-            read:
-              expression: object.?spec.?transformer.?maxReplicas.orValue(null)
-            write:
-              path: /spec/transformer/maxReplicas
+            path: /spec/transformer/maxReplicas
         podSelector:
           componentTypeSelector:
             read:
-              expression: object.?metadata.?labels[?"component"].orValue(null)
+              path: /metadata/labels/component
             value: transformer
   optimizationInstructions:
     gangScheduling:
@@ -326,31 +289,127 @@ spec:
 
 ### CRD rules
 
-A field has `read`, `write`, or both. `read.expression` returns its value.  
-`write` has exactly one of `path` or `pathExpression`.  
+A location names one place in the object. It has exactly one of `path` or `pathExpression`, and an optional `matchExpression`.  
 A fixed path is a JSON Pointer ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)) such as `/spec/predictor/schedulerName`; a path expression returns one.  
-`path: ""` selects the workload root, as needed for a standalone Pod's `podTemplateSpec`.  
-Without `write`, the SDK rejects mutation requests for that field.  
-Omit it for fields that are immutable or should only be read.
+A path expression that adds a key from outside the schema, such as a label key, escapes `~` as `~0` and then `/` as `~1`.  
+`path: ""` selects the workload root, as needed for a standalone Pod's `podTemplateSpec`.
+
+A field sets a shared location, or it sets `read`, `write`, or both. It never sets a shared location together with `read` or `write`.  
+`write` is a location. `read` is a location, or an `expression` that computes the value.  
+A shared location is the short form of the same location in both `read` and `write`.  
+A field can take any of these forms:
+
+```yaml
+# Shared location: one place for read and write.
+schedulerName:
+  path: /spec/predictor/schedulerName
+---
+# Shared location with a match: read and write apply only when it is true.
+schedulerName:
+  matchExpression: has(object.spec.predictor)
+  path: /spec/predictor/schedulerName
+---
+# Shared computed location: the place depends on the instance.
+schedulerName:
+  pathExpression: '"/spec/components/" + string(index) + "/podTemplate/spec/schedulerName"'
+---
+# Read only, with a computed value. The SDK rejects writes.
+image:
+  read:
+    expression: object.?spec.?predictor.?model.?image
+---
+# Separate read and write, each with its own location and match.
+container:
+  read:
+    matchExpression: variables.containerKeys.size() > 0
+    expression: object.spec.predictor[variables.containerKeys[0]]
+  write:
+    matchExpression: variables.containerKeys.size() == 1
+    pathExpression: '"/spec/predictor/" + variables.containerKeys[0]'
+---
+# Read only at a fixed place, with a default for a missing value.
+replicas:
+  read:
+    path: /spec/replicas
+    default: 1
+---
+# Write only: the field has no read.
+schedulerName:
+  write:
+    path: /spec/predictor/schedulerName
+```
+
+A read can also use `pathExpression`. A shared location or a location read can set `default`; a write or an expression read cannot.
+
+A read after a write returns the stored value, which is the merged result for a map.  
+A field without `write` is read-only, and the SDK rejects changes to it.
+
+A missing or null value returns `ErrValueNotFound`, at the end of a path or in the middle.  
+A read expression that returns null or an empty optional also returns `ErrValueNotFound`.  
+Before CEL runs, the SDK removes map entries whose value is null, so a null field is the same as a missing field. List elements stay in place.  
+A fixed path without a match uses no CEL and never fetches references. A match that reads `references` makes the read fetch them.
+
+A location can set `default`, which the SDK returns for a missing or null value. A false match still returns `ErrValueNotFound`.  
+The SDK checks the type of `default` when it loads the definition. A write cannot set `default`.  
+An expression read uses `orValue` instead: jq `.spec.replicas // 1` becomes `object.?spec.?replicas.orValue(1)`.  
+jq `//` also replaces false, so a boolean default other than false needs an explicit check.
+
+```yaml
+replicas:
+  path: /spec/replicas
+  default: 1
+```
+
+#### Instances
+
+A component with `instanceIds` has one instance for each ID that `instanceIds.read.expression` returns. Callers see instances keyed by ID.  
+The SDK evaluates each read, write and match once for each instance, with `instance` set to the ID and `index` set to its position in the ID list.  
+A missing value affects only its own instance. An empty or duplicate ID fails the component with `ErrInstanceMismatch`.  
+A component without `instanceIds` has one instance, with `instance` set to `""` and `index` set to 0.
+
+A fixed path names the same place for every instance, so a component with instances uses a path expression.  
+This Dynamo component maps one entry of `spec.components` to each instance:
+
+```yaml
+instanceIds:
+  read:
+    expression: object.spec.components.map(c, c.name)
+specDefinition:
+  fragmentedPodSpecDefinition:
+    schedulerName:
+      pathExpression: '"/spec/components/" + string(index) + "/podTemplate/spec/schedulerName"'
+```
+
+A path that uses `index` needs the IDs in list order.  
+Validation checks the ID expression and the variables it uses. It rejects `sort`, `sortBy`, `reverse`, `slice`, `distinct`, `filter`, `flatten`, the three-argument `map` and reads of `references`.  
+The check misses some reorders, such as joining two lists with `+`. Read parity tests on every catalog recording cover these cases.  
+IDs from map keys must use `.sort()`, because CEL map keys have no fixed order. Paths into a map use `instance` as the key, so their order does not matter.  
+Each path is evaluated for its own ID, so there is always one value for each ID. This removes the count mismatch in open decision 4 of the [Workload front door KEP](https://github.com/dsx-ai-factory/workload-map/pull/687).
+
+#### Component presence
+
+A component is present when the workload has it. The SDK decides this from the component's Pod location, which is its `podTemplateSpec` or `podSpec` location:
+
+- The location exists and its match is true: the component is present.
+- The location is missing, or its match is false: the component is absent. This is not an error. An LLMInferenceService without `spec.prefill` has no prefill component.
+- The component has no Pod location, such as the LeaderWorkerSet `group`: the component is always present.
+
+Other fields never decide presence. A missing `schedulerName` returns `ErrValueNotFound` for that field only, and the component stays present.  
+A component that the workload runs without its own template reads a fallback. The LeaderWorkerSet `leader` reads `leaderTemplate`, or `workerTemplate` when `leaderTemplate` is missing.
+
+Two other reads have fixed rules. A Pod selector read that returns `ErrValueNotFound` means the Pod does not belong to the component. A missing replica key is an error, not zero replicas.
+
+#### Matches and limits
 
 Each side evaluates its own `matchExpression` first. Omission means true.  
 A false read match skips the read expression and returns `ErrValueNotFound` for that field. Whole-workload reads skip fields with this error.  
 A false write match returns an error before changing anything.  
 A match must return a boolean; errors never mean false.  
-CEL conditional expressions handle alternative reads or locations.
+A scale write sends an integer, so a scale kept in a string, such as a Knative annotation, is read-only.  
+Each evaluation has a default cost limit of 1,000,000 and a timeout of 1 second. Exceeding either is an error.
 
-| Current API | Proposed API |
-| --- | --- |
-| `containerPath`, `podSpecPath`, `replicasPath`, other value paths | `container`, `podSpec`, `replicas`, each with `read`, `write`, or both |
-| `instanceIdPath` | `instanceIds.read.expression`; read-only |
-| Condition `path` and selector `keyPath`/`idPath` | `read.expression` inside the same definition or selector |
-| `groupByKeyPaths` | `groupByExpressions`; evaluated separately for each Pod |
-| Status matcher `byExpression.expression` | CEL boolean: `true` matches the status; remove `expectedResult` |
-| Suspend/resume action `path` and JSON `value` | Action `write` location and the same JSON `value` |
-| No shared expressions | `spec.variables[{name, expression}]` |
-| No external inputs | `spec.structureDefinition.references` |
+#### Expression inputs
 
-Component kinds, ownership and scheduling structure retain their current shape.  
 Workload reads and shared variables use the root workload as `object`.  
 Pod selectors and grouping expressions run separately for each Pod, with that Pod as `object`. They do not receive shared variables or references.  
 Reference recipes see only the root workload.
@@ -427,21 +486,54 @@ spec:
                       required: [name]
                       properties:
                         name: {type: string, minLength: 1}
+                        instanceIds:
+                          type: object
+                          required: [read]
+                          properties:
+                            read:
+                              type: object
+                              required: [expression]
+                              properties:
+                                expression: {type: string, minLength: 1}
                         specDefinition:
                           type: object
                           properties:
                             podTemplateSpec:
                               type: object
                               x-kubernetes-validations:
-                                - rule: has(self.read) || has(self.write)
-                                  message: Set read, write, or both.
+                                - rule: >-
+                                    (has(self.path) || has(self.pathExpression)) !=
+                                    (has(self.read) || has(self.write))
+                                  message: Set a shared location, or read, write, or both.
+                                - rule: "!(has(self.path) && has(self.pathExpression))"
+                                  message: Set at most one of path or pathExpression.
+                                - rule: >-
+                                    !has(self.matchExpression) ||
+                                    has(self.path) || has(self.pathExpression)
+                                  message: A shared matchExpression needs a shared path or pathExpression.
                               properties:
+                                matchExpression: {type: string, minLength: 1}
+                                path:
+                                  type: string
+                                  description: JSON Pointer; an empty string selects the root.
+                                pathExpression: {type: string, minLength: 1}
+                                default:
+                                  x-kubernetes-preserve-unknown-fields: true
+                                  description: Read result for a missing or null value.
                                 read:
                                   type: object
-                                  required: [expression]
+                                  x-kubernetes-validations:
+                                    - rule: >-
+                                        [has(self.path), has(self.pathExpression),
+                                        has(self.expression)].filter(x, x).size() == 1
+                                      message: Set exactly one of path, pathExpression, or expression.
                                   properties:
                                     matchExpression: {type: string, minLength: 1}
+                                    path: {type: string}
+                                    pathExpression: {type: string, minLength: 1}
                                     expression: {type: string, minLength: 1}
+                                    default:
+                                      x-kubernetes-preserve-unknown-fields: true
                                 write:
                                   type: object
                                   x-kubernetes-validations:
@@ -455,11 +547,17 @@ spec:
                                     pathExpression: {type: string, minLength: 1}
 ```
 
-Read and write have separate optional match expressions.  
-An omitted match means true; `path: ""` remains a valid write location.  
+A shared location, a read and a write each have an optional match expression.  
+An omitted match means true; `path: ""` remains a valid location.  
+`default` holds any JSON value. The SDK checks its type against the field when it loads the definition.  
+The schema rules cannot check `default`. Kubernetes does not expose an untyped preserved field to CEL, so a rule that names it fails to compile.  
+The SDK validator rejects a default on a write or an expression read, and a shared default without a shared location.  
+A default on a write has no Go field, so `kli validate` and SDK callers decode definition files strictly. Otherwise the field is dropped silently.  
 Reference lists use `matchLabels` and `matchExpressions`, with literal `value` or CEL `expression` entries. Their full schema is not shown here.  
-The webhook and local loader compile expressions, check their available inputs, and reject variable dependency cycles.  
-They also check fixed JSON Pointer syntax; the SDK checks computed pointers after evaluation.
+Most Karta users run the SDK without the Karta operator, so the schema rules are not the main check.  
+The SDK checks every definition when it loads it, and the webhook runs the same check.  
+The check compiles expressions, checks their available inputs, and rejects variable dependency cycles.  
+It also checks fixed JSON Pointer syntax; the SDK checks computed pointers after evaluation.
 
 </details>
 
@@ -468,9 +566,19 @@ They also check fixed JSON Pointer syntax; the SDK checks computed pointers afte
 Grouping chooses which Pods belong together.  
 Gang scheduling asks a consuming scheduler to admit a whole group together.
 
-The [LeaderWorkerSet Karta from v0.3.0](https://github.com/dsx-ai-factory/workload-map/blob/bb13880e96e77087f074d6a04e5b6696762f6d3f/docs/catalog/leaderworkerset-x-k8s-io-leaderworkerset-v1.yaml#L76-L84) groups Pods by workload name and group index.  
-The scheduling structure stays the same.  
-The grouping expressions change from jq to CEL:
+`v1alpha2` keeps both grouping formats of `v1alpha1`:
+
+- `podGroups` makes one gang for each set of Pods with equal grouping keys. Its jq `groupByKeyPaths` become CEL `groupByExpressions`, and the format is no longer deprecated.
+- `podGroup` makes one gang for the whole workload. It has no expressions and does not change.
+
+A definition sets at most one of the two, so KAI and the SDK always group Pods the same way.  
+`v1alpha2` removes the `filters` field. No catalog definition uses it, but the [Technical Guide](../../Technical%20Guide.md) shows it, so custom definitions may.  
+Such a definition splits one component with a conditional grouping key instead, such as `"gpu"` or `"no-gpu"`.  
+A Pod joins the member that names its component or its nearest parent, so two members cannot name the same component.  
+The SDK computes the minimum Pod count of a gang from the component scales, as in `v1alpha1`. The [implementation design](../../design/cel-expressions/README.md#scheduling-groups) describes the calculation.
+
+Each grouping expression runs once for each Pod, with that Pod as `object`, and returns a non-empty string.  
+The [LeaderWorkerSet Karta from v0.3.0](https://github.com/dsx-ai-factory/workload-map/blob/bb13880e96e77087f074d6a04e5b6696762f6d3f/docs/catalog/leaderworkerset-x-k8s-io-leaderworkerset-v1.yaml#L76-L84) groups Pods by workload name and group index:
 
 ```diff
  spec:
@@ -488,18 +596,7 @@ The grouping expressions change from jq to CEL:
 +                - object.metadata.labels[?"leaderworkerset.sigs.k8s.io/group-index"].orValue("0")
 ```
 
-The SDK evaluates both expressions for each Pod, with that Pod as `object`.  
-For four Pods, the two label values produce these keys:
-
-| Pod | Workload name label | Group index label | Grouping key |
-| --- | --- | --- | --- |
-| `leader-0` | `demo` | `"0"` | `["demo", "0"]` |
-| `worker-0` | `demo` | `"0"` | `["demo", "0"]` |
-| `leader-1` | `demo` | `"1"` | `["demo", "1"]` |
-| `worker-1` | `demo` | `"1"` | `["demo", "1"]` |
-
-Matching keys form two groups: `leader-0` with `worker-0`, and `leader-1` with `worker-1`.  
-The consuming scheduler admits each group as a gang.
+Pods with equal keys form one gang, so `leader-0` and `worker-0` share a gang, and `leader-1` and `worker-1` share another.
 
 ### Status mapping
 
@@ -605,28 +702,87 @@ References are read-only, whether a reader fetches them or the caller supplies t
 Karta definitions move from `run.ai/v1alpha1` (jq) to `run.ai/v1alpha2` (CEL).  
 This is a breaking change for definitions and Go consumers. Existing jq definitions are not converted automatically.
 
-The CEL release will include CEL versions of every catalog definition.  
-To install the full catalog in the cluster, enable this chart option:
+The CEL release will include CEL versions of every catalog definition in `docs/catalog`.  
+The catalog files are generated from typed Go definitions in `karta/sdk/pkg/catalog` by `make generate-samples`.  
+The CEL release converts those Go definitions and the generator, not the YAML files.  
+The chart does not install catalog definitions, as in `v1alpha1`. Admins apply the files for the kinds that they use.  
+KAI-scheduler finds a definition only through three root labels: `karta.run.ai/group`, `karta.run.ai/version` and `karta.run.ai/kind`.  
+In `v1alpha1`, only the operator sets these labels. Most users do not run the operator, so every CEL catalog file sets them itself.  
+A custom definition must set them too. The SDK validator rejects labels that do not match the root component kind.  
 
-```yaml
-catalogInstaller:
-  enabled: true
-```
-
-The option defaults to `false`.  
-The installer applies the definitions bundled with that chart release after the new CRD and webhook are ready. It rejects conflicts with custom definitions.
+Apply only one definition with grouping for each group, version and kind.  
+KAI-scheduler fails to group a kind version that has two definitions with grouping. Dynamo and LLMInferenceService ship one definition for each version.  
+A chart option that installs the catalog is outside this KEP.
 
 The [add-workload-type skill](../../../skills/add-workload-type/SKILL.md) will also support CEL.  
 Use it to create and validate CEL replacements for custom Karta definitions.
 
 Back up existing definitions before the coordinated CRD and SDK upgrade. Helm rollback alone cannot restore the old definitions.
 
+### Consumers outside this repository
+
+[KAI-scheduler](https://github.com/kai-scheduler/KAI-scheduler) reads Karta definitions from the cluster to build gangs.  
+It lists `run.ai/v1alpha1` objects through the Go module `github.com/run-ai/karta`.  
+If the cluster serves only `v1alpha2`, that list fails with a no-match error.  
+KAI then uses its default grouper, which needs only one Pod, so gang scheduling stops without an error.  
+Six catalog kinds reach KAI only through Karta: KServe InferenceService, LLMInferenceService, Milvus, NIMService, Sandbox and Volcano Job.  
+KAI groups Dynamo with its own plugin for every version, before it asks Karta.
+
+The releases and upgrades follow this order:
+
+1. A KAI release reads `v1alpha2`, and falls back to `v1alpha1` when the cluster does not serve `v1alpha2`.  
+   It logs a warning when a Karta CRD exists but serves neither version.
+2. The Karta release ships `v1alpha2`.
+3. Cluster admins upgrade KAI before they upgrade Karta.
+
+The fallback in step 1 also covers a cluster that still runs an older Karta.  
+KAI can import both SDK modules because their module paths differ.  
+KAI has no RBAC for referenced kinds, so it creates its factories with `WithReferencesEnabled(false)`.
+
+### Go callers
+
+Raw JSON writes through `tree.Open`, `Get` and `Mutate` replace the typed `Component.Update*` methods.  
+The callers in this repository move with the CEL release: the root README, the quickstart example and the controller-runtime example.  
+KAI calls no write method and does not import `pkg/tree`.
+
+The [Workload front door KEP](https://github.com/dsx-ai-factory/workload-map/pull/687) plans to replace `pkg/tree` with a new `karta` package.  
+This KEP adds the editor to `pkg/tree`. The two KEPs must decide together which package owns the editor.  
+This decision is open.
+
+### CRD upgrade
+
+A program cannot convert a jq definition to CEL, so `v1alpha1` objects are replaced, not migrated.  
+The API server keeps a version in the CRD while `status.storedVersions` still names it. The upgrade must clear that entry.
+
+The chart upgrade meets these requirements:
+
+- It stops with a clear message while `v1alpha1` Karta objects exist. The admin backs them up, converts them and deletes them first.
+- It serves and stores only `v1alpha2`, and removes `v1alpha1` from `status.storedVersions`.
+- The next Karta release removes `v1alpha1` from the CRD. Its upgrade keeps the same object check and `storedVersions` cleanup, so an admin who skips the CEL release gets the same clear message.
+
+The upgrade job needs `list` on `kartas` and `patch` on `customresourcedefinitions/status`, both limited to `kartas.run.ai`.
+
+Admins who install the CRD without the chart do the same steps themselves, after they upgrade KAI.  
+After the upgrade, admins apply the converted definitions and the catalog files from the CEL release.
+
+Gang scheduling stops for the Karta-only kinds from when the old definitions are deleted until the new ones are applied.  
+In that time KAI finds no definition and uses its default grouper. This applies to new workloads and to pending Pods of existing gangs.  
+Admins keep this time short:
+
+1. Pause submissions of the affected kinds before they delete the old definitions.
+2. Apply the converted definitions right after the CRD upgrade.
+3. If the upgrade fails before the CRD changes, re-apply the backup. The cluster still serves `v1alpha1`.
+4. If it fails after the CRD changes, apply the converted definitions.
+
 ## Test plan
 
 The CEL release will include:
 
 - Replay tests for every converted catalog definition, confirming that existing recordings map to the same Karta statuses as jq.
-- Mutation parity tests for every supported write mapping.  
+- Read parity tests on the same recordings. They compare every jq and CEL value of each component instance, keyed by instance ID.  
+  This covers pod specs, fragments, scales and instance IDs, and catches an ID list in the wrong order.  
+  Today the replay tests check only the root status.
+- Mutation parity tests for every supported write mapping, including a write to one instance of a component with several instances.  
   Equivalent jq and CEL updates must produce the same workload object, including unchanged fields.
 - New recordings and replay tests for grouping keys, Pod group membership, and scheduling requirements.
 
@@ -643,6 +799,14 @@ Keep one SDK format initially: [JSON Merge Patch](https://www.rfc-editor.org/rfc
 It covers the model image, labels, resources and scalar values in these examples.  
 Null inside a map patch deletes a key; arrays replace in full.  
 JSON Patch can be added for a demonstrated need to store literal null or edit a list by position.  
+A write names a field of the definition, and the definition gives the path in the workload.  
+The SDK also returns the raw value at a write location, so a caller can change a full array without losing operator-specific fields.  
+Suspend and resume actions do not merge. Each action sets its value exactly, and a null value removes the key.
+
+A typed pod-template callback is an alternative interface. The caller edits a `corev1.PodTemplateSpec`, and the SDK routes each change to a mapped field.  
+It hides which fields a definition maps, but it cannot write scale values or other fields outside the pod template.  
+Go types also drop fields they do not know, so a changed list can lose operator-specific fields.  
+Such a helper can run on top of the raw read and the merge patch write, in a separate proposal.  
 Keeping jq alongside CEL would require maintaining and testing both expression contracts.
 
 ## History
