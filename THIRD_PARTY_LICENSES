@@ -13,7 +13,7 @@ For complete license texts, please refer to the source repositories or the LICEN
 
 ### github.com/onsi/ginkgo/v2
 - Name: github.com/onsi/ginkgo/v2
-- Version: v2.34.0
+- Version: v2.35.0
 - License: MIT
 
 ### github.com/onsi/gomega
@@ -106,6 +106,16 @@ For complete license texts, please refer to the source repositories or the LICEN
 - Version: v1.0.3-0.20250322232337-35a7c28c31ee
 - License: Apache-2.0
 
+### github.com/spf13/pflag
+- Name: github.com/spf13/pflag
+- Version: v1.1.0
+- License: BSD-3-Clause
+
+### github.com/stretchr/testify
+- Name: github.com/stretchr/testify
+- Version: v1.12.1
+- License: MIT
+
 ### github.com/x448/float16
 - Name: github.com/x448/float16
 - Version: v0.8.4
@@ -118,7 +128,7 @@ For complete license texts, please refer to the source repositories or the LICEN
 
 ### golang.org/x/mod
 - Name: golang.org/x/mod
-- Version: v0.42.0
+- Version: v0.43.0
 - License: BSD-3-Clause
 
 ### golang.org/x/net
@@ -144,6 +154,11 @@ For complete license texts, please refer to the source repositories or the LICEN
 ### golang.org/x/tools
 - Name: golang.org/x/tools
 - Version: v0.52.0
+- License: BSD-3-Clause
+
+### google.golang.org/protobuf
+- Name: google.golang.org/protobuf
+- Version: v1.36.12
 - License: BSD-3-Clause
 
 ### gopkg.in/inf.v0
@@ -180,11 +195,6 @@ For complete license texts, please refer to the source repositories or the LICEN
 - Name: github.com/spf13/cobra
 - Version: v1.10.2
 - License: Apache-2.0
-
-### github.com/spf13/pflag
-- Name: github.com/spf13/pflag
-- Version: v1.1.0
-- License: BSD-3-Clause
 
 ### github.com/spf13/viper
 - Name: github.com/spf13/viper
@@ -401,11 +411,6 @@ For complete license texts, please refer to the source repositories or the LICEN
 - Version: v0.15.0
 - License: BSD-3-Clause
 
-### google.golang.org/protobuf
-- Name: google.golang.org/protobuf
-- Version: v1.36.12
-- License: BSD-3-Clause
-
 ### gopkg.in/evanphx/json-patch.v4
 - Name: gopkg.in/evanphx/json-patch.v4
 - Version: v4.13.0
@@ -445,11 +450,6 @@ For complete license texts, please refer to the source repositories or the LICEN
 - Name: github.com/prometheus/otlptranslator
 - Version: v1.0.0
 - License: Apache-2.0
-
-### github.com/stretchr/testify
-- Name: github.com/stretchr/testify
-- Version: v1.12.1
-- License: MIT
 
 ### go.opentelemetry.io/otel
 - Name: go.opentelemetry.io/otel
@@ -494,6 +494,11 @@ For complete license texts, please refer to the source repositories or the LICEN
 ### github.com/go-logr/stdr
 - Name: github.com/go-logr/stdr
 - Version: v1.2.2
+- License: Apache-2.0
+
+### github.com/klauspost/compress
+- Name: github.com/klauspost/compress
+- Version: v1.20.2
 - License: Apache-2.0
 
 ### github.com/kylelemons/godebug
@@ -548,12 +553,12 @@ For complete license texts, please refer to the source repositories or the LICEN
 
 ### google.golang.org/genproto/googleapis/api
 - Name: google.golang.org/genproto/googleapis/api
-- Version: v0.0.0-20240826202546-f6391c0de4c7
+- Version: v0.0.0-20260526163538-3dc84a4a5aaa
 - License: Apache-2.0
 
 ### google.golang.org/genproto/googleapis/rpc
 - Name: google.golang.org/genproto/googleapis/rpc
-- Version: v0.0.0-20240826202546-f6391c0de4c7
+- Version: v0.0.0-20260526163538-3dc84a4a5aaa
 - License: Apache-2.0
 
 

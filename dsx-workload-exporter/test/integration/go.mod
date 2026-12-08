@@ -10,7 +10,7 @@ godebug fips140=off
 require (
 	github.com/dsx-ai-factory/workload-map/dsx-workload-exporter v0.0.0
 	github.com/dsx-ai-factory/workload-map/karta/sdk v0.0.0
-	github.com/onsi/ginkgo/v2 v2.34.0
+	github.com/onsi/ginkgo/v2 v2.35.0
 	github.com/onsi/gomega v1.44.0
 	github.com/prometheus/common v0.74.0
 	k8s.io/api v0.37.3
@@ -82,7 +82,7 @@ require (
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
-	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
