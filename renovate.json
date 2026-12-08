@@ -17,6 +17,7 @@
     "custom.regex"
   ],
   "ignoreDeps": [
+    "github.com/dsx-ai-factory/workload-map",
     "github.com/dsx-ai-factory/workload-map/karta/sdk"
   ],
   "ignorePaths": [
@@ -138,7 +139,7 @@
       "enabled": false
     },
     {
-      "description": "Include indirect Go dependencies in grouped updates so shared versions can advance together.",
+      "description": "Enable indirect Go dependency lookups so security alerts can identify vulnerable versions.",
       "matchManagers": [
         "gomod"
       ],
@@ -182,23 +183,6 @@
         "k8s.io/kube-openapi",
         "sigs.k8s.io/structured-merge-diff/**",
         "sigs.k8s.io/kustomize/**"
-      ],
-      "enabled": false
-    },
-    {
-      "description": "Do not move indirect Go dependencies that have no release tag to their newest commit. That commit can require newer versions of other modules than this repository uses. go mod tidy still raises them when a direct dependency needs it. The Kubernetes rules above handle Kubernetes modules.",
-      "matchManagers": [
-        "gomod"
-      ],
-      "matchDepTypes": [
-        "indirect"
-      ],
-      "matchUpdateTypes": [
-        "digest"
-      ],
-      "matchPackageNames": [
-        "!k8s.io/**",
-        "!sigs.k8s.io/**"
       ],
       "enabled": false
     },
@@ -264,7 +248,7 @@
       "groupName": "build tools"
     },
     {
-      "description": "Release branches only take patch and digest updates; vulnerability fixes still pass through vulnerabilityAlerts.",
+      "description": "Select only patch and digest candidates on release branches. Dependency resolution can raise transitive requirements. Security fixes can select compatible non-major versions.",
       "matchBaseBranches": [
         "/^(v|release-)\\d+\\.\\d+$/"
       ],
@@ -300,6 +284,29 @@
       }
     },
     {
+      "description": "Synchronize only the runtime license inventories after Go module updates.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "bash /tmp/renovate-sync-go-modules.sh karta/sdk cli karta-wasm dsx-workload-exporter",
+          "make tidy lib-generate lib-manifests lib-generate-mocks exporter-generate-mocks generate-samples generate-licenses"
+        ],
+        "fileFilters": [
+          "**/go.mod",
+          "**/go.sum",
+          "karta/sdk/**",
+          "dsx-workload-exporter/**/*_mock.go",
+          "charts/karta/crds/**",
+          "docs/catalog/**",
+          "NOTICE",
+          "THIRD_PARTY_LICENSES"
+        ],
+        "executionMode": "branch"
+      }
+    },
+    {
       "description": "Release branch 0.3 has the karta/sdk layout but predates the exporter module, so its regeneration skips the exporter mocks target it does not have. From 0.4 on a release branch carries the same targets as main and falls through to the rule above. Drop this rule once 0.3 ages out of the base branches renovate.yaml selects.",
       "matchManagers": [
         "gomod",
@@ -310,6 +317,31 @@
       ],
       "postUpgradeTasks": {
         "commands": [
+          "make tidy lib-generate lib-manifests lib-generate-mocks generate-samples generate-licenses"
+        ],
+        "fileFilters": [
+          "**/go.mod",
+          "**/go.sum",
+          "karta/sdk/**",
+          "charts/karta/crds/**",
+          "docs/catalog/**",
+          "NOTICE",
+          "THIRD_PARTY_LICENSES"
+        ],
+        "executionMode": "branch"
+      }
+    },
+    {
+      "description": "Synchronize the three runtime license inventories on version 0.3 after Go module updates.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchBaseBranches": [
+        "/^(v|release-)0\\.3$/"
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "bash /tmp/renovate-sync-go-modules.sh karta/sdk cli karta-wasm",
           "make tidy lib-generate lib-manifests lib-generate-mocks generate-samples generate-licenses"
         ],
         "fileFilters": [
@@ -385,6 +417,30 @@
       ],
       "timezone": "UTC",
       "updateNotScheduled": false
+    },
+    {
+      "description": "Block routine indirect Go updates after the quarterly rule. Update types match after lookups, so security detection stays enabled. Direct dependency updates can still raise indirect versions through go mod tidy.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "indirect"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor",
+        "patch",
+        "pin",
+        "digest",
+        "pinDigest",
+        "lockFileMaintenance",
+        "rollback",
+        "replacement"
+      ],
+      "matchJsonata": [
+        "$not(isVulnerabilityAlert = true)"
+      ],
+      "enabled": false
     }
   ]
 }

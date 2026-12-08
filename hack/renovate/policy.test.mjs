@@ -99,6 +99,33 @@ test('release branches preserve patches when newer minors exist', async (t) => {
   assert.deepEqual(main.map((update) => update.newVersion), ['v1.3.0']);
 });
 
+test('indirect lookups remain enabled while routine updates stay disabled', async (t) => {
+  for (const baseBranch of ['main', 'v0.3', 'release-0.3']) {
+    for (const depName of ['example.test/library', 'k8s.io/apimachinery', 'sigs.k8s.io/yaml']) {
+      await t.test(`${baseBranch}: ${depName}`, async () => {
+        const input = { baseBranch, depName, packageName: depName, depType: 'indirect' };
+        assert.equal((await dependencyConfig(input)).enabled, true, 'Security lookups must remain enabled');
+        for (const updateType of [
+          'major', 'minor', 'patch', 'pin', 'digest', 'pinDigest',
+          'lockFileMaintenance', 'rollback', 'replacement',
+        ]) {
+          assert.equal((await dependencyConfig({ ...input, updateType })).enabled, false, updateType);
+        }
+        assert.deepEqual(await selectedUpdates(input, [release('v1.2.4'), release('v1.3.0')]), []);
+      });
+    }
+  }
+});
+
+test('direct updates retain tidying across modules', async () => {
+  for (const baseBranch of ['main', 'v0.2', 'v0.3', 'release-0.3']) {
+    const dependency = await dependencyConfig({ baseBranch, updateType: 'patch' });
+    assert.equal(dependency.enabled, true);
+    assert(dependency.postUpdateOptions.includes('gomodTidy'));
+    assert(dependency.postUpgradeTasks.commands.some((command) => command.split(' ').includes('generate-licenses')));
+  }
+});
+
 test('routine Go upgrades wait exactly 48 hours', async (t) => {
   for (const updateType of ['major', 'minor', 'patch']) {
     const dependency = await dependencyConfig({ updateType });
@@ -125,16 +152,31 @@ test('candidate selection keeps young releases pending and chooses eligible olde
 
 test('compatible security updates bypass the wait and release-branch minor restriction', async (t) => {
   for (const baseBranch of ['main', 'v0.3', 'release-0.3']) {
-    await t.test(baseBranch, async () => {
-      const updates = await selectedUpdates({ baseBranch, isVulnerabilityAlert: true }, [release('v1.3.0', 1)]);
-      assert.equal(updates[0].newVersion, 'v1.3.0');
-      assert.equal(updates[0].pendingChecks, false);
-      assert.equal(updates[0].minimumReleaseAge, null);
-      assert.deepEqual(updates[0].schedule, []);
-      assert.equal(updates[0].constraintsFiltering, 'strict');
-      const major = await dependencyConfig({ baseBranch, isVulnerabilityAlert: true, updateType: 'major' });
-      assert.equal(major.enabled, false);
-    });
+    for (const depType of ['require', 'indirect']) {
+      await t.test(`${baseBranch}: ${depType}`, async () => {
+        const updates = await selectedUpdates({ baseBranch, depType, isVulnerabilityAlert: true }, [release('v1.3.0', 1)]);
+        assert.equal(updates[0].newVersion, 'v1.3.0');
+        assert.equal(updates[0].pendingChecks, false);
+        assert.equal(updates[0].minimumReleaseAge, null);
+        assert.deepEqual(updates[0].schedule, []);
+        assert.equal(updates[0].constraintsFiltering, 'strict');
+        const major = await dependencyConfig({ baseBranch, depType, isVulnerabilityAlert: true, updateType: 'major' });
+        assert.equal(major.enabled, false);
+      });
+    }
+  }
+});
+
+test('indirect security fixes survive Kubernetes exclusions', async (t) => {
+  for (const baseBranch of ['main', 'v0.3', 'release-0.3']) {
+    for (const depName of ['k8s.io/kube-openapi', 'sigs.k8s.io/structured-merge-diff/v6', 'sigs.k8s.io/kustomize/api']) {
+      await t.test(`${baseBranch}: ${depName}`, async () => {
+        const updates = await selectedUpdates({ baseBranch, depName, packageName: depName,
+          depType: 'indirect', isVulnerabilityAlert: true }, [release('v1.3.0', 1)]);
+        assert.equal(updates[0].newVersion, 'v1.3.0');
+        assert.equal(updates[0].pendingChecks, false);
+      });
+    }
   }
 });
 
@@ -173,7 +215,9 @@ test('Go toolchain and other ecosystems do not inherit the Go module wait', asyn
 
 test('quarterly major windows and the security major restriction remain effective', async () => {
   const major = await dependencyConfig({ updateType: 'major' });
+  const indirect = await dependencyConfig({ depType: 'indirect', updateType: 'major' });
   assert.equal(major.enabled, true);
+  assert.equal(indirect.enabled, false);
   assert.equal(major.updateNotScheduled, false);
   try {
     for (const [date, scheduled] of [
@@ -193,16 +237,39 @@ test('quarterly major windows and the security major restriction remain effectiv
 
 test('all ecosystems retain license generation and permitted commands', async (t) => {
   const allowed = JSON.parse(workflow.jobs.renovate.steps.find((step) => step.name === 'Run Renovate').env.RENOVATE_ALLOWED_COMMANDS);
-  for (const [manager, datasource] of [['gomod', 'go'], ['npm', 'npm'], ['github-actions', 'github-tags'], ['dockerfile', 'docker']]) {
+  const installer = workflow.jobs.renovate.steps.find((step) => step.name === 'Install Go module synchronizer');
+  const install = installer.run.match(/^install -m \d+ (\S+) (\S+)$/);
+  assert(install, 'Expected a source and destination for the helper installation');
+  assert(readFileSync(path.join(root, install[1])).length > 0);
+  const synchronize = `bash ${install[2]}`;
+  const inventoryModules = [...readFileSync(path.join(root, 'Makefile'), 'utf8')
+    .matchAll(/\(cd (\S+) && go mod download -json\)/g)].map((match) => match[1]);
+  assert(inventoryModules.length > 1, 'Expected the license inventory modules');
+  for (const [manager, datasource] of [['gomod', 'go'], ['npm', 'npm'], ['github-actions', 'github-tags'], ['dockerfile', 'docker'], ['custom.regex', 'go']]) {
     await t.test(manager, async () => {
-      const dependency = await dependencyConfig({ manager, datasource, updateType: 'patch' });
-      assert(dependency.postUpgradeTasks.commands.some((command) => command.split(' ').includes('generate-licenses')));
+      for (const baseBranch of ['main', 'v0.2', 'release-0.2', 'v0.3', 'release-0.3', 'v0.4']) {
+        for (const isVulnerabilityAlert of [false, true]) {
+          const dependency = await dependencyConfig({ manager, datasource, baseBranch, isVulnerabilityAlert, updateType: 'patch' });
+          const commands = dependency.postUpgradeTasks.commands;
+          const syncCommands = commands.filter((command) => command.startsWith(synchronize));
+          if (manager === 'gomod' && !/^(v|release-)0\.[0-2]$/.test(baseBranch)) {
+            const modules = ['v0.3', 'release-0.3'].includes(baseBranch)
+              ? ['karta/sdk', 'cli', 'karta-wasm'] : inventoryModules;
+            assert.equal(commands[0], `${synchronize} ${modules.join(' ')}`);
+            assert.equal(syncCommands.length, 1);
+            assert.equal(dependency.postUpgradeTasks.executionMode, 'branch');
+            for (const filter of ['**/go.mod', '**/go.sum', 'NOTICE', 'THIRD_PARTY_LICENSES']) {
+              assert(dependency.postUpgradeTasks.fileFilters.includes(filter), filter);
+            }
+          } else {
+            assert.equal(syncCommands.length, 0, `${manager} on ${baseBranch} must not synchronize modules`);
+          }
+          assert(commands.some((command) => command.split(' ').includes('generate-licenses')));
+          for (const command of commands) {
+            assert(allowed.some((pattern) => new RegExp(pattern).test(command)), `${baseBranch}: ${command}`);
+          }
+        }
+      }
     });
-  }
-  for (const baseBranch of ['main', 'v0.2', 'v0.3', 'release-0.3']) {
-    const dependency = await dependencyConfig({ baseBranch, updateType: 'patch' });
-    for (const command of dependency.postUpgradeTasks.commands) {
-      assert(allowed.some((pattern) => new RegExp(pattern).test(command)), `${baseBranch}: ${command}`);
-    }
   }
 });
