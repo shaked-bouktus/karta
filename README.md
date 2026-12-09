@@ -10,6 +10,7 @@
 > **Repository move and rename notice:** On September 10, 2026, this repository
 > moved from the run-ai GitHub organization to
 > `dsx-ai-factory/karta`. On September 15, 2026, the project was renamed from
+> 
 > Karta to Workload-Map to align with DSX OS naming conventions, and the
 > repository moved again to
 > [`dsx-ai-factory/workload-map`](https://github.com/dsx-ai-factory/workload-map).
