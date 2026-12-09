@@ -5,7 +5,8 @@
 | Workload-Map | The project and this repository, formerly called Karta |
 | `Karta` | The CRD kind and the name of its definitions |
 | `kli` | The CLI |
-| `github.com/dsx-ai-factory/workload-map/karta/sdk` | The Go library module |
+| `github.com/dsx-ai-factory/workload-map/karta/sdk` | The Go library module 
+|
 
 > **Repository move and rename notice:** On September 10, 2026, this repository
 > moved from the run-ai GitHub organization to
