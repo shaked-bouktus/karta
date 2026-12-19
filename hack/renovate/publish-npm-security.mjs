@@ -44,8 +44,8 @@ function description(before, after, delta, draft) {
 
 export function publish(dir, env = process.env, request = api, input = {}) {
   // GitHub can retain the previous branch after a merge.
-  const branch = input.branch ?? 'automation/npm-security-' + env.GITHUB_RUN_ID;
-  assert(/^automation\/npm-security-\d+$/.test(branch), 'Unexpected branch');
+  const branch = input.branch ?? 'renovate/npm-security-' + env.GITHUB_RUN_ID;
+  assert(/^renovate\/npm-security-\d+$/.test(branch), 'Unexpected branch');
   const { GITHUB_REPOSITORY: repo, GITHUB_SHA: base, APP_SLUG: slug } = env;
   const result = JSON.parse(readFileSync(join(dir, 'result.json')));
   assert(slug && repo && /^[a-f0-9]{40}$/.test(base) && result.base === base, 'Unexpected base');

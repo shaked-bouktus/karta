@@ -37,7 +37,7 @@ export function collect(api = pages, env = process.env) {
   let branch, active;
   for (const pr of api('pulls?state=open&base=main&per_page=100')) {
     if (pr.head.repo?.full_name !== env.GITHUB_REPOSITORY) continue;
-    const own = /^automation\/npm-security-\d+$/.test(pr.head.ref);
+    const own = /^renovate\/npm-security-\d+$/.test(pr.head.ref);
     if (own) {
       assert(!branch, 'Multiple open npm security PRs');
       branch = pr.head.ref;

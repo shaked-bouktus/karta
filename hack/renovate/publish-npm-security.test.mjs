@@ -11,7 +11,7 @@ import { publish } from './publish-npm-security.mjs';
 
 const base = 'a'.repeat(40);
 const repo = 'example/karta';
-const branch = 'automation/npm-security-123';
+const branch = 'renovate/npm-security-123';
 const bot = { login: 'example[bot]' };
 const env = { GITHUB_RUN_ID: '123', GITHUB_SHA: base, GITHUB_REPOSITORY: repo, APP_SLUG: 'example', BUNDLE_DELTA: '-123' };
 
@@ -107,7 +107,7 @@ test('do not overwrite outside commits or PRs', t => {
 
 test('ignore an old branch left behind after a merge', t => {
   const state = fixture(t);
-  state.branches.push({ ref: 'refs/heads/automation/npm-security-122', object: { sha: 'old' } });
+  state.branches.push({ ref: 'refs/heads/renovate/npm-security-122', object: { sha: 'old' } });
   state.run();
   assert.equal(state.writes[0].input.ref, 'refs/heads/' + branch);
   assert.equal(state.branches[1].object.sha, 'old');

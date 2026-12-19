@@ -119,7 +119,7 @@ test('read only the merged lockfile of a same-repository PR at the current base'
 });
 
 test('identify a redundant automation PR even when all alerts closed', () => {
-  const branch = 'automation/npm-security-123';
+  const branch = 'renovate/npm-security-123';
   const repo = { full_name: 'example/karta' };
   const input = collect(endpoint => endpoint.startsWith('dependabot/') ? [] : [{ head: { ref: branch, repo } }],
     { GITHUB_REPOSITORY: repo.full_name });
