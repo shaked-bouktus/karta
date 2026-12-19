@@ -41,7 +41,11 @@
     "vitest": "$vitest",
     "@vitest/mocker": "^5.1.0",
     "@vitest/coverage-istanbul": "^5.1.0",
-    "yargs": "^18.2.0"
+    "yargs": "^18.2.0",
+    "css-what@6": "8.1.0",
+    "tar@7": "8.0.2",
+    "minimatch@9": "11.0.8",
+    "i18next@23": "26.3.4"
   },
   "devDependencies": {
     "@kinvolk/headlamp-plugin": "^0.14.0",
