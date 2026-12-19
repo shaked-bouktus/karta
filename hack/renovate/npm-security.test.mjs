@@ -157,6 +157,7 @@ test('audit checks changed and nested versions against advisories absent from th
   assert.equal(auditRegressions(report, lock('11.0.8'), lock('11.0.8')).size, 0);
   assert.equal(auditRegressions(report, lock('11.0.8'), lock('11.0.8', '11.0.8')).size, 1);
   assert.equal(auditRegressions(report, base, lock('11.0.10', '11.0.8')).size, 1);
+  assert.equal(auditRegressions(report, base, lock('11.0.8', '11.0.10')).size, 1);
   assert.equal(auditRegressions(report, base, lock('11.0.10')).size, 0);
   assert.throws(() => auditRegressions({ error: 'unavailable' }, base, base));
   assert.throws(() => auditRegressions({ auditReportVersion: 2, vulnerabilities: [] }, base, base));

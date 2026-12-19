@@ -95,8 +95,8 @@ export function applyAudit(lock, audited, pending) {
   return result;
 }
 
-// Limit overrides to affected major lines. Never replace an existing policy,
-// a direct dependency or an older nested copy with its own parent constraints.
+// Limit overrides to affected major lines. Preserve existing selectors,
+// direct dependencies and older nested copies with their own constraints.
 export function addOverrides(manifest, lock, pending, all, generated) {
   for (const name of unique(pending.map(a => a.name))) {
     if (['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
@@ -197,6 +197,7 @@ export function repair(dir, manifest, original, input) {
     lock = applyAudit(lock, audit, unresolved());
   }
   let candidate = structuredClone(manifest);
+  const beforeOverrides = lock;
   const generated = new Map();
   // A major override can introduce another vulnerable major of a related package.
   for (let pass = 0; pass < 2 && unresolved().length; pass++) {
@@ -220,7 +221,9 @@ export function repair(dir, manifest, original, input) {
       candidate.overrides[pin.key] = patch;
     }
     if (unsafe.size) {
-      lock = resolve(dir, candidate, lock, ['update', ...unsafe.keys()]);
+      // Rebuild all overrides together. Updating the new pin alone can leave
+      // the rejected version at the root and install a patched nested copy.
+      lock = resolve(dir, candidate, beforeOverrides, ['update', ...generated.keys()]);
       assert.equal(regressions().size, 0, 'A dependency update introduced a vulnerability');
     }
   }
