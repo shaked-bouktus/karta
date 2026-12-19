@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 NVIDIA Corporation
 
-# The fork has workflow_dispatch on main. Keep the test code on its own branch.
+# Temporary test on the fork only. Use the default branch for repository_dispatch.
 name: Renovate
 run-name: Renovate npm alert replay
 
 on:
-  workflow_dispatch:
-    inputs:
-      trigger:
-        required: true
-        type: choice
-        options: [dependabot-alert]
+  repository_dispatch:
+    types: [dependabot-alert]
 
 permissions:
   contents: read
@@ -21,15 +17,15 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BASE_SHA: 3484fe0018c2b9b7c074d51d299362a30934f6eb
+  BASE_SHA: ${{ github.sha }}
 
 jobs:
   renovate:
     if: >-
       github.repository == 'shaked-bouktus/karta' &&
       github.actor == github.repository_owner &&
-      github.ref == 'refs/heads/test-renovate-alert-webhook' &&
-      inputs.trigger == 'dependabot-alert'
+      github.ref == 'refs/heads/main' &&
+      github.event.action == 'dependabot-alert'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -88,26 +84,6 @@ jobs:
     steps:
       - *checkout
       - *node
-      - name: Notify Slack about the Dependabot run
-        if: github.event.repository.private == false && inputs.trigger == 'dependabot-alert'
-        continue-on-error: true
-        env:
-          SLACK_WEBHOOK: ${{ secrets.RENOVATE_ALERTS_SLACK_WEBHOOK }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$SLACK_WEBHOOK" ]]; then
-            echo "Slack notifications are not configured."
-            exit 0
-          fi
-          if [[ ! "$SLACK_WEBHOOK" =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$ ]]; then
-            echo "::warning::Invalid Slack webhook configuration."
-            exit 1
-          fi
-          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          jq -nc --arg url "$run_url" \
-            '{text: ("Dependabot triggered a <" + $url + "|Renovate security run>."), unfurl_links: false, unfurl_media: false}' |
-            curl --fail --silent --show-error --max-time 10 --proto '=https' \
-              --header 'Content-Type: application/json' --data-binary @- "$SLACK_WEBHOOK"
       - &collect
         name: Collect open npm alerts and PR lockfiles
         env:
