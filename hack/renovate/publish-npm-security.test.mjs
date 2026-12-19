@@ -44,6 +44,7 @@ function fixture(t) {
         return { data: {} };
       }
       const { message, expectedHeadOid } = input.variables.input;
+      assert.deepEqual(input.variables.input.branch, { repositoryNameWithOwner: repo, branchName: branch });
       assert.equal(expectedHeadOid, state.branches[0].object.sha);
       state.branches[0].object.sha = 'b'.repeat(40);
       state.diff = {

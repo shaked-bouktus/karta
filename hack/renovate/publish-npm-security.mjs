@@ -114,7 +114,7 @@ export function publish(dir, env = process.env, request = api, input = {}) {
   if (additions.length) {
     const author = bot + ' <' + request('users/' + bot).id + '+' + bot + '@users.noreply.github.com>';
     const data = graphql('mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }', {
-      branch: { repositoryNameWithOwner: repo, refName: ref }, expectedHeadOid: head || base,
+      branch: { repositoryNameWithOwner: repo, branchName: branch }, expectedHeadOid: head || base,
       message: { headline: title, body: body + '\n\nSigned-off-by: ' + author },
       fileChanges: { additions },
     });
